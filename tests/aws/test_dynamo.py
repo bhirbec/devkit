@@ -107,6 +107,45 @@ def test_update_placeholders_leave_the_callers_free(tables):
                   expression_attribute_values={":x": "u1"}))
 
 
+def test_update_removes_adds_deletes_and_returns_what_it_wrote(tables):
+  raw_put(Workspace._dynamo_config, {
+      "workspace_id": "ws1", "owner": "u1", "name": "n", "created_at": "t", "seen": 2,
+      "labels": {"a", "b"}, "stale": "x",
+  })
+  wrote = run(DynamoClient().update(
+      "workspaces", {"workspace_id": "ws1"}, {"name": "m"}, "#o = :o",
+      expression_attribute_names={"#o": "owner"}, expression_attribute_values={":o": "u1"},
+      remove=["stale"], add={"seen": 1}, delete={"labels": {"a"}},
+      return_values="ALL_NEW",
+  ))
+  assert wrote == raw_item(Workspace._dynamo_config, {"workspace_id": "ws1"})
+  assert (wrote["name"], wrote["seen"], wrote["labels"]) == ("m", 3, {"b"})
+  assert "stale" not in wrote
+  # REMOVE alone sends no values, which DynamoDB refuses empty; no `return_values`, no answer.
+  assert run(
+      DynamoClient().update("workspaces", {"workspace_id": "ws1"}, {}, remove=["seen"])
+  ) is None
+  assert "seen" not in raw_item(Workspace._dynamo_config, {"workspace_id": "ws1"})
+  with pytest.raises(ValueError):
+    run(DynamoClient().update("workspaces", {"workspace_id": "ws1"}, {}))
+  with pytest.raises(ClientError) as raised:
+    run(DynamoClient().update("workspaces", {"workspace_id": "ws1"}, {}, "#o = :o",
+                              expression_attribute_names={"#o": "owner"},
+                              expression_attribute_values={":o": "u2"}, remove=["name"]))
+  assert raised.value.response["Error"]["Code"] == "ConditionalCheckFailedException"
+
+
+def test_get_reads_the_attributes_asked_for_alone(tables):
+  raw_put(Workspace._dynamo_config, {
+      "workspace_id": "ws1", "owner": "u1", "name": "n", "created_at": "t", "size": 3,
+  })
+  # `size` is a reserved word: every name goes through a placeholder.
+  got = run(DynamoClient().get("workspaces", {"workspace_id": "ws1"}, attributes=["name", "size"]))
+  assert got == {"name": "n", "size": 3}
+  with pytest.raises(ValueError):
+    run(DynamoClient().get("workspaces", {"workspace_id": "ws1"}, attributes=[]))
+
+
 def test_placeholders_without_a_condition_are_refused(tables):
   with pytest.raises(ValueError):
     run(DynamoClient().put("workspaces", {"workspace_id": "x"},

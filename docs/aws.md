@@ -39,6 +39,17 @@ S3Client("uploads-staging", region_name="eu-west-1")
 - Global secondary indexes are never strongly consistent (a DynamoDB limit). Use them to find
   keys, then read each key.
 
+### Writes and selected reads
+
+- `DynamoClient.update(table, key, updates, ...)` SETs `updates` and also takes `remove` (attribute
+  names), `add` (a number added to a number, members to a set; a missing attribute starts at 0 or
+  empty) and `delete` (members taken from a set), all top-level names. With `return_values`
+  (`ALL_NEW`, `UPDATED_NEW`, `ALL_OLD`, `UPDATED_OLD`) it returns those attributes from the write
+  itself, so a conditional update answers without a second, possibly stale, read. DynamoDB refuses
+  two clauses on one attribute in one update.
+- `DynamoClient.get(..., attributes=[...])` reads those attributes alone (a ProjectionExpression,
+  each name through a placeholder). The capacity is the whole item's; the rest is never sent.
+
 ### Conditions
 
 `put`, `update` and `delete`, on the client, the model and the builder transaction, take

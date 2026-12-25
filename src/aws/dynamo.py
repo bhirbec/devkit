@@ -12,8 +12,8 @@ import uuid
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import asynccontextmanager
 from datetime import datetime, timezone
-from typing import (Any, Awaitable, Callable, ClassVar, Dict, Generic, List, Mapping, Optional, Set,
-                    Type, TypeVar, TypedDict, cast)
+from typing import (Any, Awaitable, Callable, ClassVar, Dict, Generic, Iterable, List, Mapping,
+                    Optional, Sequence, Set, Type, TypeVar, TypedDict, cast)
 
 from boto3.dynamodb.conditions import Key
 from botocore.config import Config
@@ -400,14 +400,40 @@ def _set_expression(updates: Mapping[str, Any]) -> tuple[str, Dict[str, str], Di
   may use any others."""
   if not updates:
     raise ValueError("No fields to update")
+  return _update_expression(updates)
+
+
+def _update_expression(
+    updates: Mapping[str, Any],
+    remove: Iterable[str] = (),
+    add: Optional[Mapping[str, Any]] = None,
+    delete: Optional[Mapping[str, Any]] = None,
+) -> tuple[str, Dict[str, str], Dict[str, Any]]:
+  """SET `updates`, REMOVE `remove`, ADD `add` (a number to a number, members to a set) and DELETE
+  `delete` (members from a set), every attribute a top-level name. The placeholders are #updN and
+  :updN throughout, so a caller's condition may use any others."""
   names: Dict[str, str] = {}
   values: Dict[str, Any] = {}
-  parts = []
-  for i, (field_name, value) in enumerate(updates.items()):
+  clauses = []
+  for action, fields in (("SET", updates), ("ADD", add or {}), ("DELETE", delete or {})):
+    parts = []
+    for field_name, value in fields.items():
+      i = len(names)
+      names[f"#upd{i}"] = field_name
+      values[f":upd{i}"] = value
+      parts.append(f"#upd{i} = :upd{i}" if action == "SET" else f"#upd{i} :upd{i}")
+    if parts:
+      clauses.append(f"{action} " + ", ".join(parts))
+  removed = []
+  for field_name in remove:
+    i = len(names)
     names[f"#upd{i}"] = field_name
-    values[f":upd{i}"] = value
-    parts.append(f"#upd{i} = :upd{i}")
-  return "SET " + ", ".join(parts), names, values
+    removed.append(f"#upd{i}")
+  if removed:
+    clauses.append("REMOVE " + ", ".join(removed))
+  if not clauses:
+    raise ValueError("No fields to update")
+  return " ".join(clauses), names, values
 
 
 def _add_condition(
@@ -630,10 +656,25 @@ class DynamoClient:
     """The calling thread's boto3 Table. Resources are not thread-safe: use it on that thread."""
     return clients.thread_resource("dynamodb", self.target, _RESOURCE_CONFIG).Table(table_name)
 
-  async def get(self, table_name: str, key: dict, *, consistent_read: bool = False):
+  async def get(
+      self,
+      table_name: str,
+      key: dict,
+      *,
+      consistent_read: bool = False,
+      attributes: Optional[Sequence[str]] = None,
+  ):
+    """The item at `key`, or None; with `attributes`, those alone (a ProjectionExpression: the read
+    costs the same capacity, but the rest of the item is never sent)."""
     params: Dict[str, Any] = {"Key": key}
     if consistent_read:
       params["ConsistentRead"] = True
+    if attributes is not None:
+      if not attributes:
+        raise ValueError("A projection needs at least one attribute")
+      names = {f"#prj{i}": name for i, name in enumerate(attributes)}
+      params["ProjectionExpression"] = ", ".join(names)
+      params["ExpressionAttributeNames"] = names
     # Run blocking operation in thread pool
     response = await self._run_in_executor(
         lambda: self.get_table(table_name).get_item(**params)
@@ -703,24 +744,37 @@ class DynamoClient:
       *,
       expression_attribute_names: Optional[Dict[str, str]] = None,
       expression_attribute_values: Optional[Dict[str, Any]] = None,
-  ):
+      remove: Iterable[str] = (),
+      add: Optional[Mapping[str, Any]] = None,
+      delete: Optional[Mapping[str, Any]] = None,
+      return_values: Optional[str] = None,
+  ) -> Optional[dict]:
+    """SET `updates`, REMOVE `remove`, ADD `add` and DELETE `delete` on the item at `key`, under an
+    optional condition. With `return_values` (`ALL_NEW`, `UPDATED_NEW`, `ALL_OLD`, `UPDATED_OLD`)
+    returns those attributes as this write left or found them, from the write itself; else None."""
     refuse_inside_transaction("DynamoClient.update")
-    update_expression, expr_attr_names, expr_attr_values = _set_expression(updates)
+    update_expression, expr_attr_names, expr_attr_values = _update_expression(
+        updates, remove, add, delete
+    )
 
     # Prepare update parameters
     update_params: Dict[str, Any] = {
         "Key": key,
         "UpdateExpression": update_expression,
         "ExpressionAttributeNames": expr_attr_names,
-        "ExpressionAttributeValues": expr_attr_values,
     }
+    if expr_attr_values:
+      update_params["ExpressionAttributeValues"] = expr_attr_values
+    if return_values:
+      update_params["ReturnValues"] = return_values
     _add_condition(
         update_params, condition_expression, expression_attribute_names, expression_attribute_values
     )
 
-    await self._run_in_executor(
+    response = await self._run_in_executor(
         lambda: self.get_table(table_name).update_item(**update_params)
     )
+    return response.get("Attributes", {}) if return_values else None
 
   async def delete(
       self,
