@@ -34,8 +34,8 @@ S3Client("uploads-staging", region_name="eu-west-1")
 - `DynamoModel.get(pk, sk, consistent_read=True)` and `DynamoClient.get(..., consistent_read=True)`
   read with ConsistentRead. The default stays eventually consistent, as before.
 - `query` and `scan`, on the client and the model, return **one page**: at most `Limit` items or
-  1 MB, with `LastEvaluatedKey` on the client's response. `query_all` follows every page, and takes
-  `max_items`; `Limit` is then the page size.
+  1 MB, with `LastEvaluatedKey` on the client's response. `query_all` and the client's `scan_all`
+  follow every page, and take `max_items`; `Limit` is then the page size.
 - Global secondary indexes are never strongly consistent (a DynamoDB limit). Use them to find
   keys, then read each key.
 

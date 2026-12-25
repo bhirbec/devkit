@@ -706,6 +706,23 @@ class DynamoClient:
         return items
       params["ExclusiveStartKey"] = start_key
 
+  async def scan_all(
+      self, table_name: str, *, max_items: Optional[int] = None, **kwargs
+  ) -> List[dict]:
+    """Every page of a Table.scan, up to `max_items` items. Limit sets the page size."""
+    items: List[dict] = []
+    params = dict(kwargs)
+    while True:
+      page = dict(params)
+      response = await self._run_in_executor(lambda: self.get_table(table_name).scan(**page))
+      items.extend(response.get("Items", []))
+      if max_items is not None and len(items) >= max_items:
+        return items[:max_items]
+      start_key = response.get("LastEvaluatedKey")
+      if not start_key:
+        return items
+      params["ExclusiveStartKey"] = start_key
+
   async def scan(self, table_name: str, **kwargs):
     """One page of a Table.scan; its LastEvaluatedKey, if any, starts the next."""
     # Run blocking operation in thread pool

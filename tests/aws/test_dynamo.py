@@ -175,6 +175,8 @@ def test_query_reads_one_page_and_query_all_reads_them_all(tables):
 
   page = run(DynamoClient().query("documents", KeyConditionExpression=condition, Limit=10))
   assert len(page["Items"]) == 10 and "LastEvaluatedKey" in page
+  assert len(run(DynamoClient().scan_all("documents", Limit=10))) == 26
+  assert len(run(DynamoClient().scan_all("documents", Limit=10, max_items=12))) == 12
 
 
 def test_consistent_read_reaches_dynamodb(tables, monkeypatch):
